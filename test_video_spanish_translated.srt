@@ -1,0 +1,16 @@
+1
+00:00:00,000 --> 00:00:05,000
+Hola.Este es un video de prueba para la aplicación de traductor de películas.
+
+2
+00:00:05,000 --> 00:00:11,000
+Esta aplicación puede traducir películas de un idioma a otro automáticamente.
+
+3
+00:00:11,000 --> 00:00:16,000
+Utiliza el reconocimiento de voz avanzado y la tecnología de texto a voz.
+
+4
+00:00:16,000 --> 00:00:19,000
+Gracias por probar esta aplicación.
+

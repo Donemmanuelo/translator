@@ -1,0 +1,16 @@
+1
+00:00:00,000 --> 00:00:05,000
+Hello. This is a test video for the movie translator application.
+
+2
+00:00:05,000 --> 00:00:11,000
+This application can translate movies from one language to another automatically.
+
+3
+00:00:11,000 --> 00:00:16,000
+It uses advanced speech recognition and text-to-speech technology.
+
+4
+00:00:16,000 --> 00:00:19,000
+Thank you for testing this application.
+
