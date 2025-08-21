@@ -261,15 +261,16 @@ class MovieTranslator:
         """
         print(f"Generating subtitles to {output_path}...")
         
-        with open(output_path, 'w', encoding='utf-8') as f:
+        with open(output_path, 'w', encoding='utf-8-sig') as f:
             for i, segment in enumerate(segments, 1):
                 # Convert seconds to SRT timestamp format
                 start_time = self._seconds_to_srt_time(segment['start'])
                 end_time = self._seconds_to_srt_time(segment['end'])
                 
-                f.write(f"{i}\n")
-                f.write(f"{start_time} --> {end_time}\n")
-                f.write(f"{segment['text'].strip()}\n\n")
+                # Write subtitle entry with proper SRT format
+                f.write(f"{i}\r\n")
+                f.write(f"{start_time} --> {end_time}\r\n")
+                f.write(f"{segment['text'].strip()}\r\n\r\n")
                 
         print(f"Subtitles saved to {output_path}")
     
@@ -281,9 +282,100 @@ class MovieTranslator:
         millis = int((seconds % 1) * 1000)
         return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
     
+    def _srt_time_to_seconds(self, srt_time):
+        """Convert SRT timestamp format to seconds"""
+        # Format: HH:MM:SS,mmm
+        time_parts = srt_time.replace(',', '.').split(':')
+        hours = int(time_parts[0])
+        minutes = int(time_parts[1])
+        seconds = float(time_parts[2])
+        return hours * 3600 + minutes * 60 + seconds
+    
+    def replace_audio_and_embed_subtitles(self, video_path, new_audio_path, 
+                                         subtitle_path, output_path):
+        """
+        Replace audio track in video and embed subtitles
+        
+        Args:
+            video_path: Path to original video
+            new_audio_path: Path to new audio file
+            subtitle_path: Path to subtitle file to embed
+            output_path: Path to save output video
+        """
+        print("Replacing audio and embedding subtitles in video...")
+        
+        # Load video
+        video = VideoFileClip(video_path)
+        
+        # Load new audio
+        from moviepy.editor import AudioFileClip, CompositeVideoClip, TextClip
+        audio_clip = AudioFileClip(new_audio_path)
+        
+        # Adjust audio duration to match video
+        if audio_clip.duration > video.duration:
+            audio_clip = audio_clip.subclip(0, video.duration)
+        elif audio_clip.duration < video.duration:
+            from moviepy.editor import concatenate_audioclips
+            loops_needed = int(video.duration / audio_clip.duration) + 1
+            audio_clips = [audio_clip] * loops_needed
+            audio_clip = concatenate_audioclips(audio_clips).subclip(0, video.duration)
+        
+        # Set new audio to video
+        video_with_audio = video.set_audio(audio_clip)
+        
+        # Parse subtitles and create text clips
+        from subtitle_translator import SubtitleTranslator
+        sub_translator = SubtitleTranslator()
+        segments = sub_translator.parse_srt(subtitle_path)
+        
+        # Create subtitle clips
+        subtitle_clips = []
+        for segment in segments:
+            start_time = self._srt_time_to_seconds(segment['start'])
+            end_time = self._srt_time_to_seconds(segment['end'])
+            duration = end_time - start_time
+            
+            # Create text clip
+            txt_clip = TextClip(
+                segment['text'],
+                fontsize=24,
+                color='white',
+                stroke_color='black',
+                stroke_width=1,
+                font='Arial',
+                method='caption',
+                size=(video.w * 0.9, None),
+                align='center'
+            ).set_position(('center', 'bottom')).set_start(start_time).set_duration(duration)
+            
+            subtitle_clips.append(txt_clip)
+        
+        # Composite video with subtitles
+        final_video = CompositeVideoClip([video_with_audio] + subtitle_clips)
+        
+        # Write output video
+        print(f"Saving video with embedded subtitles to {output_path}...")
+        final_video.write_videofile(
+            output_path,
+            codec='libx264',
+            audio_codec='aac',
+            temp_audiofile='temp-audio.m4a',
+            remove_temp=True,
+            verbose=False,
+            logger=None
+        )
+        
+        # Cleanup
+        video.close()
+        audio_clip.close()
+        final_video.close()
+        
+        print(f"Video with subtitles saved successfully to {output_path}")
+    
     def translate_movie(self, input_video, output_video, 
                        source_lang=None, target_lang=None,
-                       generate_subs=False):
+                       generate_subs=False, input_subtitle=None,
+                       embed_subtitles=False):
         """
         Main method to translate entire movie
         
@@ -293,6 +385,8 @@ class MovieTranslator:
             source_lang: Source language (auto-detect if None)
             target_lang: Target language
             generate_subs: Whether to generate subtitle files
+            input_subtitle: Path to existing subtitle file to use for translation
+            embed_subtitles: Whether to embed subtitles in the output video
         """
         print("\n" + "="*50)
         print("MOVIE TRANSLATOR")
@@ -300,13 +394,37 @@ class MovieTranslator:
         
         if target_lang is None:
             target_lang = self.target_lang
+        
+        # Check if we should use existing subtitles
+        audio_path = None
+        if input_subtitle and os.path.exists(input_subtitle):
+            print(f"Using existing subtitle file: {input_subtitle}")
             
-        # Step 1: Extract audio
-        audio_path = self.extract_audio(input_video)
-        
-        # Step 2: Transcribe audio
-        text, detected_lang, segments = self.transcribe_audio(audio_path)
-        
+            # Import subtitle translator
+            from subtitle_translator import SubtitleTranslator
+            sub_translator = SubtitleTranslator(source_lang, target_lang)
+            
+            # Parse existing subtitles
+            segments = sub_translator.parse_srt(input_subtitle)
+            
+            # Convert to the format expected by our code
+            segments = [{
+                'start': self._srt_time_to_seconds(seg['start']),
+                'end': self._srt_time_to_seconds(seg['end']),
+                'text': seg['text']
+            } for seg in segments]
+            
+            # Combine all text for TTS
+            text = ' '.join([seg['text'] for seg in segments])
+            detected_lang = source_lang if source_lang else 'en'
+        else:
+            # Original flow: extract and transcribe audio
+            # Step 1: Extract audio
+            audio_path = self.extract_audio(input_video)
+            
+            # Step 2: Transcribe audio
+            text, detected_lang, segments = self.transcribe_audio(audio_path)
+            
         if source_lang is None:
             source_lang = detected_lang
             
@@ -319,7 +437,8 @@ class MovieTranslator:
         translated_text = self.translate_text(text, source_lang, target_lang)
         
         # Step 5: Translate segments for subtitles
-        if generate_subs:
+        translated_subs_path = None
+        if generate_subs or embed_subtitles:
             translated_segments = self.translate_segments(segments, source_lang, target_lang)
             translated_subs_path = output_video.replace('.mp4', '_translated.srt')
             self.generate_subtitles(translated_segments, translated_subs_path)
@@ -327,11 +446,16 @@ class MovieTranslator:
         # Step 6: Generate speech from translated text
         translated_audio_path = self.text_to_speech(translated_text, target_lang)
         
-        # Step 7: Replace audio in video
-        self.replace_audio_in_video(input_video, translated_audio_path, output_video)
+        # Step 7: Replace audio in video (with optional subtitle embedding)
+        if embed_subtitles and translated_subs_path:
+            self.replace_audio_and_embed_subtitles(
+                input_video, translated_audio_path, translated_subs_path, output_video
+            )
+        else:
+            self.replace_audio_in_video(input_video, translated_audio_path, output_video)
         
         # Cleanup temporary files
-        if os.path.exists(audio_path):
+        if audio_path and os.path.exists(audio_path):
             os.remove(audio_path)
         if os.path.exists(translated_audio_path):
             os.remove(translated_audio_path)
@@ -351,13 +475,16 @@ class MovieTranslator:
 @click.option('--source-lang', '-s', default='auto', help='Source language code (auto for automatic detection)')
 @click.option('--target-lang', '-t', required=True, help='Target language code (e.g., en, es, fr, de, ja, zh)')
 @click.option('--subtitles', is_flag=True, help='Generate subtitle files')
-def main(input, output, source_lang, target_lang, subtitles):
+@click.option('--input-subtitle', help='Path to existing subtitle file to use for translation')
+@click.option('--embed-subtitles', is_flag=True, help='Embed subtitles in the output video')
+def main(input, output, source_lang, target_lang, subtitles, input_subtitle, embed_subtitles):
     """
     Movie Language Translator - Translate movie audio from one language to another
     
     Examples:
         python movie_translator.py -i input.mp4 -o output.mp4 -t es
         python movie_translator.py -i movie.mp4 -o movie_french.mp4 -s en -t fr --subtitles
+        python movie_translator.py -i movie.mp4 -o movie_spanish.mp4 --input-subtitle english.srt -t es --embed-subtitles
     """
     
     # Check if input file exists
@@ -380,7 +507,9 @@ def main(input, output, source_lang, target_lang, subtitles):
             output_video=output,
             source_lang=source_lang if source_lang != 'auto' else None,
             target_lang=target_lang,
-            generate_subs=subtitles
+            generate_subs=subtitles,
+            input_subtitle=input_subtitle,
+            embed_subtitles=embed_subtitles
         )
         
     except Exception as e:
